@@ -27,15 +27,25 @@ private:
         const AP_Frsky_MAVlite_Message &rxmsg);
 #endif
 
-    void handle_command_long(const AP_Frsky_MAVlite_Message &rxmsg);
+#if AP_FRSKY_MAVLITE_COMMAND_ENABLED
+    void handle_command_long(
+        const AP_Frsky_MAVlite_Message &rxmsg);
 
-    MAV_RESULT handle_command(const mavlink_command_long_t &mav_command_long);
-    MAV_RESULT handle_command_preflight_calibration_baro(const mavlink_command_long_t &mav_command_long);
-    MAV_RESULT handle_command_do_set_mode(const mavlink_command_long_t &mav_command_long);
-    MAV_RESULT handle_command_do_fence_enable(const mavlink_command_long_t &mav_command_long);
-    MAV_RESULT handle_command_preflight_reboot(const mavlink_command_long_t &mav_command_long);
+    MAV_RESULT handle_command(
+        const mavlink_command_long_t &mav_command_long);
+    MAV_RESULT handle_command_preflight_calibration_baro(
+        const mavlink_command_long_t &mav_command_long);
+    MAV_RESULT handle_command_do_set_mode(
+        const mavlink_command_long_t &mav_command_long);
+    MAV_RESULT handle_command_do_fence_enable(
+        const mavlink_command_long_t &mav_command_long);
+    MAV_RESULT handle_command_preflight_reboot(
+        const mavlink_command_long_t &mav_command_long);
 
-    void send_command_ack(const MAV_RESULT mav_result, const uint16_t cmdid);
+    void send_command_ack(
+        const MAV_RESULT mav_result,
+        const uint16_t cmdid);
+#endif
 
     send_mavlite_fn_t _send_fn;
 };

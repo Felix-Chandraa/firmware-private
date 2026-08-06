@@ -30,10 +30,6 @@
 #define AP_EXTERNAL_PARAM_POLICY_ENABLED 0
 #endif
 
-#ifndef AP_EXTERNAL_PARAM_POLICY_ALLOW_FRSKY_MAVLITE_PARAM
-#define AP_EXTERNAL_PARAM_POLICY_ALLOW_FRSKY_MAVLITE_PARAM 0
-#endif
-
 #ifndef AP_FRSKY_MAVLITE_PARAM_ENABLED
 #if AP_EXTERNAL_PARAM_POLICY_ENABLED
 #define AP_FRSKY_MAVLITE_PARAM_ENABLED 0
@@ -44,8 +40,27 @@
 #endif
 
 #if AP_EXTERNAL_PARAM_POLICY_ENABLED && \
-    AP_FRSKY_MAVLITE_PARAM_ENABLED && \
-    !AP_EXTERNAL_PARAM_POLICY_ALLOW_FRSKY_MAVLITE_PARAM
+    AP_FRSKY_MAVLITE_PARAM_ENABLED
 #error "External parameter policy forbids FrSky MAVLite PARAM access"
 #endif
+#endif
+
+/*
+  Bidirectional FrSky MAVLite COMMAND_LONG can change vehicle mode,
+  fence state, sensor calibration and reboot the vehicle. Zero-trust
+  operator firmware disables this command surface while retaining
+  normal FrSky flight telemetry.
+ */
+#ifndef AP_FRSKY_MAVLITE_COMMAND_ENABLED
+#if AP_EXTERNAL_PARAM_POLICY_ENABLED
+#define AP_FRSKY_MAVLITE_COMMAND_ENABLED 0
+#else
+#define AP_FRSKY_MAVLITE_COMMAND_ENABLED \
+    HAL_WITH_FRSKY_TELEM_BIDIRECTIONAL
+#endif
+#endif
+
+#if AP_EXTERNAL_PARAM_POLICY_ENABLED && \
+    AP_FRSKY_MAVLITE_COMMAND_ENABLED
+#error "External parameter policy forbids FrSky MAVLite commands"
 #endif

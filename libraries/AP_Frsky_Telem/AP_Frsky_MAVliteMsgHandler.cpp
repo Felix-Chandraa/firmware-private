@@ -7,6 +7,8 @@
 extern const AP_HAL::HAL& hal;
 
 #if HAL_WITH_FRSKY_TELEM_BIDIRECTIONAL
+
+#if AP_FRSKY_MAVLITE_COMMAND_ENABLED
 /*
  * Handle the COMMAND_LONG mavlite message
  * for FrSky SPort Passthrough (OpenTX) protocol (X-receivers)
@@ -163,6 +165,7 @@ MAV_RESULT AP_Frsky_MAVliteMsgHandler::handle_command_do_fence_enable(const mavl
     }
 }
 #endif // AP_FENCE_ENABLED
+#endif  // AP_FRSKY_MAVLITE_COMMAND_ENABLED
 
 #if AP_FRSKY_MAVLITE_PARAM_ENABLED
 /*
@@ -245,6 +248,7 @@ void AP_Frsky_MAVliteMsgHandler::handle_param_set(const AP_Frsky_MAVlite_Message
 }
 #endif  // AP_FRSKY_MAVLITE_PARAM_ENABLED
 
+#if AP_FRSKY_MAVLITE_COMMAND_ENABLED
 /*
   Handle a MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN command 
   for FrSky SPort Passthrough (OpenTX) protocol (X-receivers)
@@ -267,6 +271,7 @@ MAV_RESULT AP_Frsky_MAVliteMsgHandler::handle_command_preflight_reboot(const mav
 
     return MAV_RESULT_FAILED;
 }
+#endif  // AP_FRSKY_MAVLITE_COMMAND_ENABLED
 
 /*
  * Process an incoming mavlite message
@@ -283,9 +288,11 @@ void AP_Frsky_MAVliteMsgHandler::process_message(const AP_Frsky_MAVlite_Message 
             handle_param_set(rxmsg);
             break;
 #endif
+#if AP_FRSKY_MAVLITE_COMMAND_ENABLED
         case MAVLINK_MSG_ID_COMMAND_LONG:
             handle_command_long(rxmsg);
             break;
+#endif
     }
 }
 
