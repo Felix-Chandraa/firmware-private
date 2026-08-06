@@ -36,7 +36,11 @@
 
 #ifndef HAL_GCS_ALLOW_PARAM_SET_DEFAULT
 #define HAL_GCS_ALLOW_PARAM_SET_DEFAULT 1
-#endif  // HAL_GCS_IGNORE_PARAM_SET_DEFAULT
+#endif
+
+#ifndef HAL_GCS_ALLOW_PARAM_READ_DEFAULT
+#define HAL_GCS_ALLOW_PARAM_READ_DEFAULT 1
+#endif
 
 // macros used to determine if a message will fit in the space available.
 
@@ -1241,15 +1245,29 @@ public:
         return (mav_options & (uint16_t)option) != 0;
     }
 
-    // returns true if attempts to set parameters via PARAM_SET or via
-    // file upload in mavftp should be honoured:
+    // Production builds compiled with
+    // HAL_GCS_ALLOW_PARAM_SET_DEFAULT=0 can never re-enable external
+    // parameter writes at runtime.
     bool get_allow_param_set() const {
+#if HAL_GCS_ALLOW_PARAM_SET_DEFAULT
         return allow_param_set;
+#else
+        return false;
+#endif
     }
-    // can be used to force sets via PARAM_SET or via mavftp file
-    // upload to be ignored by the GCS library:
+
     void set_allow_param_set(bool new_allowed) {
+#if HAL_GCS_ALLOW_PARAM_SET_DEFAULT
         allow_param_set = new_allowed;
+#else
+        (void)new_allowed;
+#endif
+    }
+
+    // External parameter reads are controlled at compile time. There is
+    // deliberately no runtime setter for production firmware.
+    bool get_allow_param_read() const {
+        return HAL_GCS_ALLOW_PARAM_READ_DEFAULT;
     }
 
     bool out_of_time() const;

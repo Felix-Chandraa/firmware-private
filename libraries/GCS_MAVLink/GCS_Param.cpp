@@ -40,6 +40,11 @@ bool GCS_MAVLINK::param_timer_registered;
 void
 GCS_MAVLINK::queued_param_send()
 {
+    if (!gcs().get_allow_param_read()) {
+        _queued_parameter = nullptr;
+        return;
+    }
+
     // send parameter async replies
     uint8_t async_replies_sent_count = send_parameter_async_replies();
 
@@ -205,6 +210,10 @@ void GCS_MAVLINK::handle_request_data_stream(const mavlink_message_t &msg)
 
 void GCS_MAVLINK::handle_param_request_list(const mavlink_message_t &msg)
 {
+    if (!gcs().get_allow_param_read()) {
+        return;
+    }
+
     if (!params_ready()) {
         return;
     }
@@ -224,6 +233,10 @@ void GCS_MAVLINK::handle_param_request_list(const mavlink_message_t &msg)
 
 void GCS_MAVLINK::handle_param_request_read(const mavlink_message_t &msg)
 {
+    if (!gcs().get_allow_param_read()) {
+        return;
+    }
+
     if (param_requests.space() == 0) {
         // we can't process this right now, drop it
         return;
@@ -264,6 +277,10 @@ void GCS_MAVLINK::handle_param_request_read(const mavlink_message_t &msg)
 
 void GCS_MAVLINK::handle_param_set(const mavlink_message_t &msg)
 {
+    if (!gcs().get_allow_param_set()) {
+        return;
+    }
+
     mavlink_param_set_t packet;
     mavlink_msg_param_set_decode(&msg, &packet);
     enum ap_var_type var_type;
@@ -331,6 +348,10 @@ void GCS_MAVLINK::handle_param_set(const mavlink_message_t &msg)
 
 void GCS_MAVLINK::send_parameter_value(const char *param_name, ap_var_type param_type, float param_value)
 {
+    if (!gcs().get_allow_param_read()) {
+        return;
+    }
+
     if (!HAVE_PAYLOAD_SPACE(chan, PARAM_VALUE)) {
         return;
     }
@@ -348,6 +369,10 @@ void GCS_MAVLINK::send_parameter_value(const char *param_name, ap_var_type param
  */
 void GCS::send_parameter_value(const char *param_name, ap_var_type param_type, float param_value)
 {
+    if (!get_allow_param_read()) {
+        return;
+    }
+
     mavlink_param_value_t packet{};
     const uint8_t to_copy = MIN(ARRAY_SIZE(packet.param_id), strlen(param_name));
     memcpy(packet.param_id, param_name, to_copy);
@@ -374,6 +399,10 @@ void GCS::send_parameter_value(const char *param_name, ap_var_type param_type, f
  */
 void GCS_MAVLINK::param_io_timer(void)
 {
+    if (!gcs().get_allow_param_read()) {
+        return;
+    }
+
     struct pending_param_request req;
 
     // this is mostly a no-op, but doing this here means we won't
@@ -470,6 +499,10 @@ void GCS_MAVLINK::send_param_error(const GCS_MAVLINK::pending_param_reply &reply
  */
 uint8_t GCS_MAVLINK::send_parameter_async_replies()
 {
+    if (!gcs().get_allow_param_read()) {
+        return 0;
+    }
+
     uint8_t async_replies_sent_count = 0;
 
     while (async_replies_sent_count < 5) {
