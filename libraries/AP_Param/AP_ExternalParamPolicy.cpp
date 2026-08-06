@@ -20,8 +20,10 @@ static const AP_ExternalParamPolicy::Entry exposed_entries[] {
         AP_ExternalParamPolicy::Access::ReadOnly,
     },
     {
+        // External alias used only to verify that the public name may
+        // differ from the internal AP_Param name.
         "TELEM_DELAY",
-        "TELEM_DELAY",
+        "MAV_TELEM_DELAY",
         AP_ExternalParamPolicy::Access::ReadWrite,
     },
 };
