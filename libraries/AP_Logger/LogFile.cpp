@@ -8,6 +8,7 @@
 #include <AP_HAL/AP_HAL.h>
 #include <AP_Math/AP_Math.h>
 #include <AP_Param/AP_Param.h>
+#include <AP_Param/AP_ExternalParamPolicy.h>
 #include <AP_RSSI/AP_RSSI.h>
 #include <RC_Channel/RC_Channel.h>
 #include <SRV_Channel/SRV_Channel.h>
@@ -127,14 +128,42 @@ bool AP_Logger_Backend::Write_Parameter(const char *name, float value, float def
 /*
   write a parameter to the log
  */
-bool AP_Logger_Backend::Write_Parameter(const AP_Param *ap,
-                                            const AP_Param::ParamToken &token,
-                                            enum ap_var_type type,
-                                            float default_val)
+bool AP_Logger_Backend::Write_Parameter(
+    const AP_Param *ap,
+    const AP_Param::ParamToken &token,
+    enum ap_var_type type,
+    float default_val)
 {
-    char name[16];
-    ap->copy_name_token(token, &name[0], sizeof(name), true);
-    return Write_Parameter(name, ap->cast_to_float(type), default_val);
+    char internal_name[AP_MAX_NAME_SIZE + 1] {};
+    ap->copy_name_token(
+        token,
+        &internal_name[0],
+        sizeof(internal_name),
+        true);
+
+    const char *log_name = internal_name;
+
+    if (AP_ExternalParamPolicy::enabled()) {
+        const AP_ExternalParamPolicy::Entry *entry =
+            AP_ExternalParamPolicy::find_by_internal_name(
+                internal_name);
+
+        /*
+          Return true for hidden or invalid parameters so the startup
+          parameter writer advances to the next AP_Param instead of
+          repeatedly stopping on this entry.
+         */
+        if (!AP_ExternalParamPolicy::can_read(entry)) {
+            return true;
+        }
+
+        log_name = entry->external_name;
+    }
+
+    return Write_Parameter(
+        log_name,
+        ap->cast_to_float(type),
+        default_val);
 }
 
 #if AP_RC_CHANNEL_ENABLED

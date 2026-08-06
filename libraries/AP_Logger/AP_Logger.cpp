@@ -10,6 +10,7 @@
 #include "AP_Logger_MAVLink.h"
 
 #include <AP_InternalError/AP_InternalError.h>
+#include <AP_Param/AP_ExternalParamPolicy.h>
 #include <GCS_MAVLink/GCS.h>
 #include <AP_BoardConfig/AP_BoardConfig.h>
 #include <AP_Rally/AP_Rally.h>
@@ -928,7 +929,32 @@ void AP_Logger::Write_Mode(uint8_t mode, const ModeReason reason)
 
 void AP_Logger::Write_Parameter(const char *name, float value)
 {
-    FOR_EACH_BACKEND(Write_Parameter(name, value, quiet_nanf()));
+    const char *log_name = name;
+
+    if (AP_ExternalParamPolicy::enabled()) {
+        const AP_ExternalParamPolicy::Entry *entry =
+            AP_ExternalParamPolicy::find_by_external_name(name);
+
+        if (entry == nullptr) {
+            entry =
+                AP_ExternalParamPolicy::find_by_internal_name(name);
+        }
+
+        /*
+          Hidden and invalid parameters are intentionally skipped.
+
+          This method is void, so returning here is the successful
+          fail-closed result for a non-exposed parameter.
+         */
+        if (!AP_ExternalParamPolicy::can_read(entry)) {
+            return;
+        }
+
+        log_name = entry->external_name;
+    }
+
+    FOR_EACH_BACKEND(
+        Write_Parameter(log_name, value, quiet_nanf()));
 }
 
 void AP_Logger::Write_Mission_Cmd(const AP_Mission &mission,
