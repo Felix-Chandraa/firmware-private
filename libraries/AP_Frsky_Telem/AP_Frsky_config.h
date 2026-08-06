@@ -20,4 +20,32 @@
 
 #ifndef HAL_WITH_FRSKY_TELEM_BIDIRECTIONAL
 #define HAL_WITH_FRSKY_TELEM_BIDIRECTIONAL AP_FRSKY_SPORT_PASSTHROUGH_ENABLED
+
+/*
+  FrSky telemetry may remain enabled in production, but bidirectional
+  MAVLite parameter reads and writes must not bypass the external
+  parameter exposure policy.
+ */
+#ifndef AP_EXTERNAL_PARAM_POLICY_ENABLED
+#define AP_EXTERNAL_PARAM_POLICY_ENABLED 0
+#endif
+
+#ifndef AP_EXTERNAL_PARAM_POLICY_ALLOW_FRSKY_MAVLITE_PARAM
+#define AP_EXTERNAL_PARAM_POLICY_ALLOW_FRSKY_MAVLITE_PARAM 0
+#endif
+
+#ifndef AP_FRSKY_MAVLITE_PARAM_ENABLED
+#if AP_EXTERNAL_PARAM_POLICY_ENABLED
+#define AP_FRSKY_MAVLITE_PARAM_ENABLED 0
+#else
+#define AP_FRSKY_MAVLITE_PARAM_ENABLED \
+    HAL_WITH_FRSKY_TELEM_BIDIRECTIONAL
+#endif
+#endif
+
+#if AP_EXTERNAL_PARAM_POLICY_ENABLED && \
+    AP_FRSKY_MAVLITE_PARAM_ENABLED && \
+    !AP_EXTERNAL_PARAM_POLICY_ALLOW_FRSKY_MAVLITE_PARAM
+#error "External parameter policy forbids FrSky MAVLite PARAM access"
+#endif
 #endif

@@ -164,6 +164,7 @@ MAV_RESULT AP_Frsky_MAVliteMsgHandler::handle_command_do_fence_enable(const mavl
 }
 #endif // AP_FENCE_ENABLED
 
+#if AP_FRSKY_MAVLITE_PARAM_ENABLED
 /*
  * Handle the PARAM_REQUEST_READ mavlite message
  * for FrSky SPort Passthrough (OpenTX) protocol (X-receivers)
@@ -242,6 +243,7 @@ void AP_Frsky_MAVliteMsgHandler::handle_param_set(const AP_Frsky_MAVlite_Message
     }
     send_message(txmsg);
 }
+#endif  // AP_FRSKY_MAVLITE_PARAM_ENABLED
 
 /*
   Handle a MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN command 
@@ -273,12 +275,14 @@ MAV_RESULT AP_Frsky_MAVliteMsgHandler::handle_command_preflight_reboot(const mav
 void AP_Frsky_MAVliteMsgHandler::process_message(const AP_Frsky_MAVlite_Message &rxmsg)
 {
     switch (rxmsg.msgid) {
+#if AP_FRSKY_MAVLITE_PARAM_ENABLED
         case MAVLINK_MSG_ID_PARAM_REQUEST_READ:
             handle_param_request_read(rxmsg);
             break;
         case MAVLINK_MSG_ID_PARAM_SET:
             handle_param_set(rxmsg);
             break;
+#endif
         case MAVLINK_MSG_ID_COMMAND_LONG:
             handle_command_long(rxmsg);
             break;

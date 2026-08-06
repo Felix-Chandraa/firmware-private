@@ -20,8 +20,12 @@ private:
     bool send_message(AP_Frsky_MAVlite_Message &txmsg);
 
     // gcs mavlite methods
-    void handle_param_request_read(const AP_Frsky_MAVlite_Message &rxmsg);
-    void handle_param_set(const AP_Frsky_MAVlite_Message &rxmsg);
+#if AP_FRSKY_MAVLITE_PARAM_ENABLED
+    void handle_param_request_read(
+        const AP_Frsky_MAVlite_Message &rxmsg);
+    void handle_param_set(
+        const AP_Frsky_MAVlite_Message &rxmsg);
+#endif
 
     void handle_command_long(const AP_Frsky_MAVlite_Message &rxmsg);
 

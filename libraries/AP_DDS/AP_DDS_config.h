@@ -7,8 +7,31 @@
 #include <RC_Channel/RC_Channel_config.h>
 #include <AP_RSSI/AP_RSSI_config.h>
 
+/*
+  DDS exposes external ROS 2 services, including direct AP_Param get
+  and set operations. Zero-trust operator firmware disables DDS unless
+  a future authenticated integration explicitly opts in.
+ */
+#ifndef AP_EXTERNAL_PARAM_POLICY_ENABLED
+#define AP_EXTERNAL_PARAM_POLICY_ENABLED 0
+#endif
+
+#ifndef AP_EXTERNAL_PARAM_POLICY_ALLOW_DDS
+#define AP_EXTERNAL_PARAM_POLICY_ALLOW_DDS 0
+#endif
+
 #ifndef AP_DDS_ENABLED
+#if AP_EXTERNAL_PARAM_POLICY_ENABLED
+#define AP_DDS_ENABLED 0
+#else
 #define AP_DDS_ENABLED 1
+#endif
+#endif
+
+#if AP_EXTERNAL_PARAM_POLICY_ENABLED && \
+    AP_DDS_ENABLED && \
+    !AP_EXTERNAL_PARAM_POLICY_ALLOW_DDS
+#error "External parameter policy requires DDS disabled"
 #endif
 
 // UDP only on SITL for now
