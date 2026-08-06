@@ -335,17 +335,18 @@ void GCS_MAVLINK::handle_param_set(const mavlink_message_t &msg)
     // Find the parameter through the external exposure policy when
     // enabled. Parameters absent from the whitelist are silently ignored.
     uint16_t parameter_flags = 0;
+    const AP_ExternalParamPolicy::Entry *policy_entry = nullptr;
 
     if (AP_ExternalParamPolicy::enabled()) {
-        const AP_ExternalParamPolicy::Entry *entry =
+        policy_entry =
             AP_ExternalParamPolicy::find_by_external_name(key);
 
-        if (entry == nullptr) {
+        if (policy_entry == nullptr) {
             return;
         }
 
         vp = AP_ExternalParamPolicy::resolve(
-            entry,
+            policy_entry,
             &var_type,
             &parameter_flags);
 
@@ -353,7 +354,7 @@ void GCS_MAVLINK::handle_param_set(const mavlink_message_t &msg)
             return;
         }
 
-        if (!AP_ExternalParamPolicy::can_write(entry)) {
+        if (!AP_ExternalParamPolicy::can_write(policy_entry)) {
             if (gcs().get_allow_param_read()) {
                 send_param_error(
                     msg,
@@ -361,7 +362,7 @@ void GCS_MAVLINK::handle_param_set(const mavlink_message_t &msg)
                     MAV_PARAM_ERROR_PERMISSION_DENIED);
 
                 send_parameter_value(
-                    entry->external_name,
+                    policy_entry->external_name,
                     var_type,
                     vp->cast_to_float(var_type));
             }
@@ -384,6 +385,35 @@ void GCS_MAVLINK::handle_param_set(const mavlink_message_t &msg)
     }
 
     float old_value = vp->cast_to_float(var_type);
+
+    if (AP_ExternalParamPolicy::enabled()) {
+        const AP_ExternalParamPolicy::WriteResult write_result =
+            AP_ExternalParamPolicy::validate_write(
+                policy_entry,
+                packet.param_value,
+                hal.util->get_soft_armed());
+
+        if (write_result !=
+            AP_ExternalParamPolicy::WriteResult::Allowed) {
+            const MAV_PARAM_ERROR error =
+                write_result ==
+                        AP_ExternalParamPolicy::WriteResult::
+                            ValueOutOfRange
+                    ? MAV_PARAM_ERROR_VALUE_OUT_OF_RANGE
+                    : MAV_PARAM_ERROR_PERMISSION_DENIED;
+
+            send_param_error(msg, packet, error);
+
+            if (gcs().get_allow_param_read()) {
+                send_parameter_value(
+                    policy_entry->external_name,
+                    var_type,
+                    old_value);
+            }
+
+            return;
+        }
+    }
 
     if (!vp->allow_set_via_mavlink(parameter_flags)) {
         // don't warn the user about this failure if we are dropping

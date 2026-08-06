@@ -18,6 +18,10 @@ static const AP_ExternalParamPolicy::Entry exposed_entries[] {
         "LOG_BITMASK",
         "LOG_BITMASK",
         AP_ExternalParamPolicy::Access::ReadOnly,
+        false,
+        0.0f,
+        0.0f,
+        true,
     },
     {
         /*
@@ -29,6 +33,10 @@ static const AP_ExternalParamPolicy::Entry exposed_entries[] {
         "INVALID_TEST",
         "NO_SUCH_PARAM",
         AP_ExternalParamPolicy::Access::ReadWrite,
+        false,
+        0.0f,
+        0.0f,
+        true,
     },
     {
         // External alias used only to verify that the public name may
@@ -36,6 +44,10 @@ static const AP_ExternalParamPolicy::Entry exposed_entries[] {
         "TELEM_DELAY",
         "MAV_TELEM_DELAY",
         AP_ExternalParamPolicy::Access::ReadWrite,
+        true,
+        0.0f,
+        30.0f,
+        true,
     },
 };
 
@@ -195,6 +207,29 @@ bool AP_ExternalParamPolicy::can_read(const Entry *entry)
 bool AP_ExternalParamPolicy::can_write(const Entry *entry)
 {
     return can_read(entry) && entry->access == Access::ReadWrite;
+}
+
+AP_ExternalParamPolicy::WriteResult
+AP_ExternalParamPolicy::validate_write(
+    const Entry *entry,
+    float value,
+    bool vehicle_armed)
+{
+    if (!can_write(entry) || !entry->write_range_enabled) {
+        return WriteResult::PermissionDenied;
+    }
+
+    if (entry->disarmed_only && vehicle_armed) {
+        return WriteResult::PermissionDenied;
+    }
+
+    if (entry->write_min > entry->write_max ||
+        value < entry->write_min ||
+        value > entry->write_max) {
+        return WriteResult::ValueOutOfRange;
+    }
+
+    return WriteResult::Allowed;
 }
 
 AP_Param *AP_ExternalParamPolicy::resolve(

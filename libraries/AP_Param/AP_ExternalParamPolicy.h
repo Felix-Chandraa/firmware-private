@@ -27,10 +27,25 @@ public:
         ReadWrite,
     };
 
+    enum class WriteResult : uint8_t {
+        Allowed,
+        PermissionDenied,
+        ValueOutOfRange,
+    };
+
     struct Entry {
         const char *external_name;
         const char *internal_name;
         Access access;
+
+        /*
+          ReadWrite entries fail closed unless an explicit write
+          range is enabled.
+         */
+        bool write_range_enabled;
+        float write_min;
+        float write_max;
+        bool disarmed_only;
     };
 
     static constexpr bool enabled()
@@ -47,6 +62,11 @@ public:
 
     static bool can_read(const Entry *entry);
     static bool can_write(const Entry *entry);
+
+    static WriteResult validate_write(
+        const Entry *entry,
+        float value,
+        bool vehicle_armed);
 
     static AP_Param *resolve(
         const Entry *entry,
