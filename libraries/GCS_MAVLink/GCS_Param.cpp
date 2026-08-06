@@ -22,6 +22,7 @@
 #include <AP_HAL/AP_HAL.h>
 
 #include "GCS.h"
+#include <AP_Param/AP_ExternalParamPolicy.h>
 #include <AP_Logger/AP_Logger.h>
 #include <AP_BoardConfig/AP_BoardConfig.h>
 
@@ -81,19 +82,48 @@ GCS_MAVLINK::queued_param_send()
     count -= async_replies_sent_count;
 
     while (count && _queued_parameter != nullptr && last_txbuf_is_greater(33)) {
-        char param_name[AP_MAX_NAME_SIZE];
-        _queued_parameter->copy_name_token(_queued_parameter_token, param_name, sizeof(param_name), true);
+        char param_name[AP_MAX_NAME_SIZE + 1] {};
+        const char *external_name = param_name;
+
+        if (AP_ExternalParamPolicy::enabled()) {
+            const AP_ExternalParamPolicy::Entry *entry =
+                AP_ExternalParamPolicy::entry_by_index(
+                    _queued_parameter_index);
+
+            if (entry == nullptr) {
+                _queued_parameter = nullptr;
+                break;
+            }
+
+            external_name = entry->external_name;
+        } else {
+            _queued_parameter->copy_name_token(
+                _queued_parameter_token,
+                param_name,
+                sizeof(param_name),
+                true);
+        }
 
         mavlink_msg_param_value_send(
             chan,
-            param_name,
+            external_name,
             _queued_parameter->cast_to_float(_queued_parameter_type),
             mav_param_type(_queued_parameter_type),
             _queued_parameter_count,
             _queued_parameter_index);
 
-        _queued_parameter = AP_Param::next_scalar(&_queued_parameter_token, &_queued_parameter_type);
         _queued_parameter_index++;
+
+        if (AP_ExternalParamPolicy::enabled()) {
+            _queued_parameter = AP_ExternalParamPolicy::resolve(
+                AP_ExternalParamPolicy::entry_by_index(
+                    _queued_parameter_index),
+                &_queued_parameter_type);
+        } else {
+            _queued_parameter = AP_Param::next_scalar(
+                &_queued_parameter_token,
+                &_queued_parameter_type);
+        }
 
         if (AP_HAL::micros() - tstart > 1000) {
             // don't use more than 1ms sending blocks of parameters
@@ -225,9 +255,20 @@ void GCS_MAVLINK::handle_param_request_list(const mavlink_message_t &msg)
     send_banner();
 
     // Start sending parameters - next call to ::update will kick the first one out
-    _queued_parameter = AP_Param::first(&_queued_parameter_token, &_queued_parameter_type);
     _queued_parameter_index = 0;
-    _queued_parameter_count = AP_Param::count_parameters();
+
+    if (AP_ExternalParamPolicy::enabled()) {
+        _queued_parameter_count = AP_ExternalParamPolicy::count();
+        _queued_parameter = AP_ExternalParamPolicy::resolve(
+            AP_ExternalParamPolicy::entry_by_index(0),
+            &_queued_parameter_type);
+    } else {
+        _queued_parameter = AP_Param::first(
+            &_queued_parameter_token,
+            &_queued_parameter_type);
+        _queued_parameter_count = AP_Param::count_parameters();
+    }
+
     _queued_parameter_send_time_ms = AP_HAL::millis(); // avoid initial flooding
 }
 
@@ -291,12 +332,51 @@ void GCS_MAVLINK::handle_param_set(const mavlink_message_t &msg)
     strncpy(key, (char *)packet.param_id, AP_MAX_NAME_SIZE);
     key[AP_MAX_NAME_SIZE] = 0;
 
-    // find existing param so we can get the old value
+    // Find the parameter through the external exposure policy when
+    // enabled. Parameters absent from the whitelist are silently ignored.
     uint16_t parameter_flags = 0;
-    vp = AP_Param::find(key, &var_type, &parameter_flags);
-    if (vp == nullptr) {
-        send_param_error(msg, packet, MAV_PARAM_ERROR_DOES_NOT_EXIST);
-        return;
+
+    if (AP_ExternalParamPolicy::enabled()) {
+        const AP_ExternalParamPolicy::Entry *entry =
+            AP_ExternalParamPolicy::find_by_external_name(key);
+
+        if (entry == nullptr) {
+            return;
+        }
+
+        vp = AP_ExternalParamPolicy::resolve(
+            entry,
+            &var_type,
+            &parameter_flags);
+
+        if (vp == nullptr) {
+            return;
+        }
+
+        if (!AP_ExternalParamPolicy::can_write(entry)) {
+            if (gcs().get_allow_param_read()) {
+                send_param_error(
+                    msg,
+                    packet,
+                    MAV_PARAM_ERROR_PERMISSION_DENIED);
+
+                send_parameter_value(
+                    entry->external_name,
+                    var_type,
+                    vp->cast_to_float(var_type));
+            }
+            return;
+        }
+    } else {
+        vp = AP_Param::find(key, &var_type, &parameter_flags);
+
+        if (vp == nullptr) {
+            send_param_error(
+                msg,
+                packet,
+                MAV_PARAM_ERROR_DOES_NOT_EXIST);
+            return;
+        }
     }
     if (isnan(packet.param_value) || isinf(packet.param_value)) {
         send_param_error(msg, packet, MAV_PARAM_ERROR_VALUE_OUT_OF_RANGE);
@@ -352,16 +432,39 @@ void GCS_MAVLINK::send_parameter_value(const char *param_name, ap_var_type param
         return;
     }
 
+    const char *external_name = param_name;
+    uint16_t parameter_count = AP_Param::count_parameters();
+    int16_t parameter_index = -1;
+
+    if (AP_ExternalParamPolicy::enabled()) {
+        const AP_ExternalParamPolicy::Entry *entry =
+            AP_ExternalParamPolicy::find_by_internal_name(param_name);
+
+        if (entry == nullptr) {
+            entry = AP_ExternalParamPolicy::find_by_external_name(
+                param_name);
+        }
+
+        if (!AP_ExternalParamPolicy::can_read(entry)) {
+            return;
+        }
+
+        external_name = entry->external_name;
+        parameter_count = AP_ExternalParamPolicy::count();
+        parameter_index = AP_ExternalParamPolicy::index_of(entry);
+    }
+
     if (!HAVE_PAYLOAD_SPACE(chan, PARAM_VALUE)) {
         return;
     }
+
     mavlink_msg_param_value_send(
         chan,
-        param_name,
+        external_name,
         param_value,
         mav_param_type(param_type),
-        AP_Param::count_parameters(),
-        -1);
+        parameter_count,
+        parameter_index);
 }
 
 /*
@@ -373,22 +476,48 @@ void GCS::send_parameter_value(const char *param_name, ap_var_type param_type, f
         return;
     }
 
+    const char *external_name = param_name;
+    uint16_t parameter_count = AP_Param::count_parameters();
+    int16_t parameter_index = -1;
+
+    if (AP_ExternalParamPolicy::enabled()) {
+        const AP_ExternalParamPolicy::Entry *entry =
+            AP_ExternalParamPolicy::find_by_internal_name(param_name);
+
+        if (entry == nullptr) {
+            entry = AP_ExternalParamPolicy::find_by_external_name(
+                param_name);
+        }
+
+        if (!AP_ExternalParamPolicy::can_read(entry)) {
+            return;
+        }
+
+        external_name = entry->external_name;
+        parameter_count = AP_ExternalParamPolicy::count();
+        parameter_index = AP_ExternalParamPolicy::index_of(entry);
+    }
+
     mavlink_param_value_t packet{};
-    const uint8_t to_copy = MIN(ARRAY_SIZE(packet.param_id), strlen(param_name));
-    memcpy(packet.param_id, param_name, to_copy);
+    const uint8_t to_copy = MIN(
+        ARRAY_SIZE(packet.param_id),
+        strlen(external_name));
+
+    memcpy(packet.param_id, external_name, to_copy);
     packet.param_value = param_value;
     packet.param_type = GCS_MAVLINK::mav_param_type(param_type);
-    packet.param_count = AP_Param::count_parameters();
-    packet.param_index = -1;
+    packet.param_count = parameter_count;
+    packet.param_index = parameter_index;
 
-    gcs().send_to_active_channels(MAVLINK_MSG_ID_PARAM_VALUE,
-                                  (const char *)&packet);
+    gcs().send_to_active_channels(
+        MAVLINK_MSG_ID_PARAM_VALUE,
+        (const char *)&packet);
 
 #if HAL_LOGGING_ENABLED
     // also log to AP_Logger
     AP_Logger *logger = AP_Logger::get_singleton();
     if (logger != nullptr) {
-        logger->Write_Parameter(param_name, param_value);
+        logger->Write_Parameter(external_name, param_value);
     }
 #endif
 }
@@ -405,9 +534,11 @@ void GCS_MAVLINK::param_io_timer(void)
 
     struct pending_param_request req;
 
-    // this is mostly a no-op, but doing this here means we won't
-    // block the main thread counting parameters (~30ms on PH)
-    AP_Param::count_parameters();
+    // This count can be expensive. It is unnecessary when the
+    // external policy supplies its own small virtual parameter count.
+    if (!AP_ExternalParamPolicy::enabled()) {
+        AP_Param::count_parameters();
+    }
 
     if (param_replies.space() == 0) {
         // no room
@@ -421,18 +552,60 @@ void GCS_MAVLINK::param_io_timer(void)
 
     struct pending_param_reply reply;
     AP_Param *vp;
+    const AP_ExternalParamPolicy::Entry *policy_entry = nullptr;
 
-    if (req.param_index != -1) {
-        AP_Param::ParamToken token {};
-        vp = AP_Param::find_by_index(req.param_index, &reply.p_type, &token);
-        if (vp != nullptr) {
-            vp->copy_name_token(token, reply.param_name, AP_MAX_NAME_SIZE, true);
+    if (AP_ExternalParamPolicy::enabled()) {
+        if (req.param_index >= 0) {
+            policy_entry = AP_ExternalParamPolicy::entry_by_index(
+                uint16_t(req.param_index));
         } else {
-            memset(reply.param_name, '\0', sizeof(reply.param_name));
+            policy_entry =
+                AP_ExternalParamPolicy::find_by_external_name(
+                    req.param_name);
+        }
+
+        vp = AP_ExternalParamPolicy::resolve(
+            policy_entry,
+            &reply.p_type);
+
+        // Unknown and hidden names receive no response, preventing this
+        // interface from becoming a parameter-existence oracle.
+        if (policy_entry == nullptr || vp == nullptr) {
+            return;
+        }
+
+        strncpy(
+            reply.param_name,
+            policy_entry->external_name,
+            sizeof(reply.param_name));
+    } else if (req.param_index != -1) {
+        AP_Param::ParamToken token {};
+        vp = AP_Param::find_by_index(
+            req.param_index,
+            &reply.p_type,
+            &token);
+
+        if (vp != nullptr) {
+            vp->copy_name_token(
+                token,
+                reply.param_name,
+                AP_MAX_NAME_SIZE,
+                true);
+        } else {
+            memset(
+                reply.param_name,
+                '\0',
+                sizeof(reply.param_name));
         }
     } else {
-        strncpy(reply.param_name, req.param_name, AP_MAX_NAME_SIZE+1);
-        vp = AP_Param::find(req.param_name, &reply.p_type);
+        strncpy(
+            reply.param_name,
+            req.param_name,
+            AP_MAX_NAME_SIZE + 1);
+
+        vp = AP_Param::find(
+            req.param_name,
+            &reply.p_type);
     }
 
     reply.chan = req.chan;
@@ -446,8 +619,14 @@ void GCS_MAVLINK::param_io_timer(void)
         reply.value = NaNf;
         reply.param_error = MAV_PARAM_ERROR_DOES_NOT_EXIST;
     }
-    reply.param_index = req.param_index;
-    reply.count = AP_Param::count_parameters();
+    if (AP_ExternalParamPolicy::enabled()) {
+        reply.param_index =
+            AP_ExternalParamPolicy::index_of(policy_entry);
+        reply.count = AP_ExternalParamPolicy::count();
+    } else {
+        reply.param_index = req.param_index;
+        reply.count = AP_Param::count_parameters();
+    }
 
     // queue for transmission
     param_replies.push(reply);
