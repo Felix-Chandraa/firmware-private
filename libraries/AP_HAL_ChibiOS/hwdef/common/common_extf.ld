@@ -245,6 +245,7 @@ SECTIONS
         KEEP(*libch.a:crt1.o);
         KEEP(*libch.a:board.o);
         KEEP(*(.apsec_data));
+        KEEP(*(.apgcs_auth_data));
         KEEP(*(.app_descriptor));
         *(.text)
         *(.text.*)

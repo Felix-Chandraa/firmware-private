@@ -37,6 +37,15 @@
 #include <AP_FlashIface/AP_FlashIface_JEDEC.h>
 #endif
 #include <AP_CheckFirmware/AP_CheckFirmware.h>
+
+#if AP_GCS_AUTH_KEY_STORAGE_ENABLED
+// Dedicated manufacturer-provisioned GCS authentication trust store.
+// `used` keeps the compiler from discarding the object, while the linker
+// script KEEP() rule preserves the dedicated flash section.
+const struct ap_gcs_auth_data gcs_auth_keys
+    __attribute__((used, section(".apgcs_auth_data")));
+#endif
+
 #include "network.h"
 
 extern "C" {

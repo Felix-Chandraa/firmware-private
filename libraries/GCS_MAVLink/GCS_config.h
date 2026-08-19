@@ -43,6 +43,10 @@
 #endif
 #endif
 
+#ifndef AP_GCS_AUTH_KEY_STORAGE_ENABLED
+#define AP_GCS_AUTH_KEY_STORAGE_ENABLED 0
+#endif
+
 #ifndef HAL_HIGH_LATENCY2_ENABLED
 #define HAL_HIGH_LATENCY2_ENABLED 1
 #endif

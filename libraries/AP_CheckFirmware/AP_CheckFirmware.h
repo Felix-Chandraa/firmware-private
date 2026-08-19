@@ -28,6 +28,33 @@ enum class check_fw_result_t : uint8_t {
     FAIL_REASON_VERIFICATION = 18,
 };
 
+#if AP_GCS_AUTH_KEY_STORAGE_ENABLED
+
+// Dedicated GCS authentication trust store.
+//
+// This is deliberately separate from AP_PUBLIC_KEY_SIGNATURE and the
+// firmware-signing key array. GCS authentication and firmware signing
+// are separate trust domains.
+#define AP_GCS_AUTH_KEY_LEN 32
+#define AP_GCS_AUTH_KEY_MAX_KEYS 2
+#define AP_GCS_AUTH_KEY_DATA_VERSION 1
+#define AP_GCS_AUTH_KEY_SIGNATURE {0x47, 0x43, 0x53, 0x41, 0x55, 0x54, 0x48, 0x31}
+
+struct PACKED ap_gcs_auth_data {
+    uint8_t sig[8] = AP_GCS_AUTH_KEY_SIGNATURE;
+    uint8_t version = AP_GCS_AUTH_KEY_DATA_VERSION;
+    uint8_t key_count = 0;
+    uint8_t reserved[2] = {};
+    struct PACKED {
+        uint8_t key[AP_GCS_AUTH_KEY_LEN] = {};
+    } public_key[AP_GCS_AUTH_KEY_MAX_KEYS];
+};
+
+static_assert(sizeof(ap_gcs_auth_data) == 76,
+              "ap_gcs_auth_data incorrect length");
+
+#endif // AP_GCS_AUTH_KEY_STORAGE_ENABLED
+
 #if AP_CHECK_FIRMWARE_ENABLED
 
 #ifndef FW_MAJOR
@@ -109,6 +136,8 @@ typedef struct app_descriptor_unsigned app_descriptor_t;
 
 static_assert(sizeof(app_descriptor_unsigned) == APP_DESCRIPTOR_UNSIGNED_TOTAL_LENGTH, "app_descriptor_unsigned incorrect length");
 static_assert(sizeof(app_descriptor_signed) == APP_DESCRIPTOR_SIGNED_TOTAL_LENGTH, "app_descriptor_signed incorrect length");
+
+
 
 #if AP_SIGNED_FIRMWARE
 

@@ -21,6 +21,9 @@
 
 #include "GCS.h"
 #include <AP_CheckFirmware/monocypher.h>
+#if AP_GCS_AUTH_KEY_STORAGE_ENABLED
+#include <AP_CheckFirmware/AP_CheckFirmware.h>
+#endif
 
 #include <AC_Fence/AC_Fence.h>
 #include <AP_Compass/AP_Compass.h>
@@ -1919,7 +1922,7 @@ static constexpr uint8_t AP_GCS_AUTH_SIGNATURE_LEN = 64;
 // machine and must never be compiled into firmware or committed to Git.
 //
 // Production public-key provisioning/storage will be designed separately.
-#if AP_GCS_AUTH_TEST_PUBLIC_KEY_ENABLED
+#if AP_GCS_AUTH_TEST_PUBLIC_KEY_ENABLED && !AP_GCS_AUTH_KEY_STORAGE_ENABLED
 static constexpr uint8_t AP_GCS_AUTH_TEST_PUBLIC_KEY[32] {
     0x5e, 0x02, 0x98, 0x51, 0x75, 0xac, 0x8f, 0x7d,
     0xd8, 0x2b, 0x05, 0xd8, 0xee, 0x7e, 0x98, 0x83,
@@ -1927,6 +1930,107 @@ static constexpr uint8_t AP_GCS_AUTH_TEST_PUBLIC_KEY[32] {
     0x5a, 0x4b, 0x31, 0x65, 0x8b, 0xd9, 0x88, 0x89
 };
 #endif
+
+
+#if AP_GCS_AUTH_KEY_STORAGE_ENABLED
+
+/*
+  Locate and validate the manufacturer-provisioned GCS authentication
+  trust store in bootloader flash page 0.
+
+  This trust store deliberately fails closed:
+    - descriptor missing       -> reject
+    - descriptor duplicated    -> reject
+    - unsupported version      -> reject
+    - zero/invalid key_count   -> reject
+    - zero active key          -> reject
+    - non-zero unused slot     -> reject
+    - malformed reserved bytes -> reject
+
+  Firmware-signing keys and GCS-authentication keys remain separate
+  trust domains.
+ */
+static const ap_gcs_auth_data *gcs_auth_find_trust_store()
+{
+#if CONFIG_HAL_BOARD == HAL_BOARD_CHIBIOS
+    const uint32_t page_size = hal.flash->getpagesize(0);
+    const uint32_t page_addr = hal.flash->getpageaddr(0);
+
+    if (page_addr == 0 ||
+        page_size < sizeof(ap_gcs_auth_data)) {
+        return nullptr;
+    }
+
+    const uint8_t *const page =
+        reinterpret_cast<const uint8_t *>(page_addr);
+
+    const uint8_t signature[] = AP_GCS_AUTH_KEY_SIGNATURE;
+
+    const ap_gcs_auth_data *found = nullptr;
+
+    for (uint32_t offset = 0;
+         offset + sizeof(ap_gcs_auth_data) <= page_size;
+         offset++) {
+
+        if (memcmp(&page[offset],
+                   signature,
+                   sizeof(signature)) != 0) {
+            continue;
+        }
+
+        // Multiple descriptors are ambiguous and therefore invalid.
+        if (found != nullptr) {
+            return nullptr;
+        }
+
+        found = reinterpret_cast<const ap_gcs_auth_data *>(
+            &page[offset]
+        );
+    }
+
+    if (found == nullptr) {
+        return nullptr;
+    }
+
+    if (found->version != AP_GCS_AUTH_KEY_DATA_VERSION ||
+        found->key_count == 0 ||
+        found->key_count > AP_GCS_AUTH_KEY_MAX_KEYS ||
+        found->reserved[0] != 0 ||
+        found->reserved[1] != 0) {
+        return nullptr;
+    }
+
+    const uint8_t zero_key[AP_GCS_AUTH_KEY_LEN] {};
+
+    // Every active key must be non-zero.
+    for (uint8_t i = 0; i < found->key_count; i++) {
+        if (memcmp(found->public_key[i].key,
+                   zero_key,
+                   AP_GCS_AUTH_KEY_LEN) == 0) {
+            return nullptr;
+        }
+    }
+
+    // Unused slots must remain zero in descriptor version 1.
+    for (uint8_t i = found->key_count;
+         i < AP_GCS_AUTH_KEY_MAX_KEYS;
+         i++) {
+        if (memcmp(found->public_key[i].key,
+                   zero_key,
+                   AP_GCS_AUTH_KEY_LEN) != 0) {
+            return nullptr;
+        }
+    }
+
+    return found;
+#else
+    // Production bootloader-backed trust storage is currently
+    // implemented only for ChibiOS targets.
+    return nullptr;
+#endif
+}
+
+#endif // AP_GCS_AUTH_KEY_STORAGE_ENABLED
 
 void GCS_MAVLINK::auth_relock()
 {
@@ -2102,7 +2206,7 @@ bool GCS_MAVLINK::handle_auth_secure_command(const mavlink_message_t &msg)
 
     bool signature_ok = false;
 
-#if AP_GCS_AUTH_TEST_PUBLIC_KEY_ENABLED
+#if AP_GCS_AUTH_KEY_STORAGE_ENABLED || AP_GCS_AUTH_TEST_PUBLIC_KEY_ENABLED
     if (packet_valid) {
         /*
           Exact signed byte layout:
@@ -2176,6 +2280,28 @@ bool GCS_MAVLINK::handle_auth_secure_command(const mavlink_message_t &msg)
 
               so packet.data[0..63] is the Monocypher signature.
             */
+#if AP_GCS_AUTH_KEY_STORAGE_ENABLED
+            const ap_gcs_auth_data *const trust_store =
+                gcs_auth_find_trust_store();
+
+            if (trust_store != nullptr) {
+                for (uint8_t key_idx = 0;
+                     key_idx < trust_store->key_count;
+                     key_idx++) {
+
+                    if (crypto_check(
+                            &packet.data[packet.data_length],
+                            trust_store->public_key[key_idx].key,
+                            context,
+                            sizeof(context)
+                        ) == 0) {
+
+                        signature_ok = true;
+                        break;
+                    }
+                }
+            }
+#elif AP_GCS_AUTH_TEST_PUBLIC_KEY_ENABLED
             signature_ok =
                 crypto_check(
                     &packet.data[packet.data_length],
@@ -2183,6 +2309,7 @@ bool GCS_MAVLINK::handle_auth_secure_command(const mavlink_message_t &msg)
                     context,
                     sizeof(context)
                 ) == 0;
+#endif
         }
 
         // Signed context is temporary.
