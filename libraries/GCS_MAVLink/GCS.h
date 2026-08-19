@@ -211,6 +211,11 @@ public:
         if (_locked) {
             return 0;
         }
+#if AP_GCS_AUTH_ENABLED
+        if (!auth_tx_allowed()) {
+            return 0;
+        }
+#endif
         // there were concerns over return a too-large value for
         // txspace (in case we tried to do too much with the space in
         // a single loop):
@@ -420,6 +425,38 @@ public:
     } flight_info;
 
     void send_flight_information();
+#endif
+
+#if AP_GCS_AUTH_ENABLED
+    enum class AuthState : uint8_t {
+        Locked,
+        Authenticated,
+    };
+
+    bool authenticated() const {
+        return _auth_state == AuthState::Authenticated;
+    }
+
+    bool auth_tx_allowed() const {
+        return authenticated() || _auth_tx_bypass;
+    }
+
+    void set_auth_tx_bypass(bool enabled) {
+        _auth_tx_bypass = enabled;
+    }
+
+    bool auth_owner(const mavlink_message_t &msg) const {
+        return msg.sysid == _auth_sysid &&
+               msg.compid == _auth_compid;
+    }
+
+    void auth_note_activity() {
+        _auth_last_seen_ms = AP_HAL::millis();
+    }
+
+    void auth_relock();
+    void auth_update_timeout();
+    bool handle_auth_command(const mavlink_message_t &msg);
 #endif
 
     // lock a channel, preventing use by MAVLink
@@ -1107,6 +1144,23 @@ private:
     // orientation we continue to send it out, even if it is not
     // longer valid.
     uint8_t proximity_ever_valid_bitmask;
+
+#if AP_GCS_AUTH_ENABLED
+    // Authentication is per MAVLink port/backend.
+    // Every port starts locked on boot.
+    AuthState _auth_state = AuthState::Locked;
+
+    // Identity which successfully authenticated on this port.
+    uint8_t _auth_sysid = 0;
+    uint8_t _auth_compid = 0;
+
+    // Activity timer for this authenticated session only.
+    uint32_t _auth_last_seen_ms = 0;
+
+    // Temporary PoC bypass used only while transmitting the
+    // pre-auth heartbeat or authentication ACK.
+    bool _auth_tx_bypass = false;
+#endif
 
     // true if we should NOT do MAVLink on this port (usually because
     // someone's doing SERIAL_CONTROL over mavlink)

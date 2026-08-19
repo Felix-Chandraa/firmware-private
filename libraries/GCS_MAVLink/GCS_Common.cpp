@@ -1562,6 +1562,23 @@ void GCS_MAVLINK_InProgress::check_tasks()
 
 void GCS_MAVLINK::update_send()
 {
+#if AP_GCS_AUTH_ENABLED
+    // Authentication timeout is checked from the periodic send loop,
+    // so an idle/disconnected authenticated client is eventually relocked.
+    auth_update_timeout();
+
+    // AUTH POC: heartbeat only before authentication.
+    // This prevents normal scheduled telemetry/log/stream traffic.
+    if (!authenticated()) {
+        const uint32_t now_ms = AP_HAL::millis();
+        if (now_ms - last_heartbeat_time >= 1000U) {
+            set_auth_tx_bypass(true);
+            (void)try_send_message(MSG_HEARTBEAT);
+            set_auth_tx_bypass(false);
+        }
+        return;
+    }
+#endif
 #if HAL_LOGGING_ENABLED
     if (!hal.scheduler->in_delay_callback()) {
         // AP_Logger will not send log data if we are armed.
@@ -1878,10 +1895,113 @@ void GCS_MAVLINK::packetReceived(const mavlink_status_t &status,
     }
 }
 
+#if AP_GCS_AUTH_ENABLED
+static constexpr uint16_t AP_GCS_AUTH_COMMAND_ID = 42999;
+
+void GCS_MAVLINK::auth_relock()
+{
+    _auth_state = AuthState::Locked;
+    _auth_sysid = 0;
+    _auth_compid = 0;
+    _auth_last_seen_ms = 0;
+    _auth_tx_bypass = false;
+}
+
+void GCS_MAVLINK::auth_update_timeout()
+{
+    if (!authenticated()) {
+        return;
+    }
+
+    const uint32_t now_ms = AP_HAL::millis();
+
+    if (now_ms - _auth_last_seen_ms > AP_GCS_AUTH_TIMEOUT_MS) {
+        auth_relock();
+    }
+}
+
+bool GCS_MAVLINK::handle_auth_command(const mavlink_message_t &msg)
+{
+    if (msg.msgid != MAVLINK_MSG_ID_COMMAND_LONG) {
+        return false;
+    }
+
+    mavlink_command_long_t packet {};
+    mavlink_msg_command_long_decode(&msg, &packet);
+
+    if (packet.command != AP_GCS_AUTH_COMMAND_ID) {
+        return false;
+    }
+
+    const bool password_ok =
+        is_equal(packet.param1, static_cast<float>(AP_GCS_AUTH_TEST_PASSWORD));
+
+    if (password_ok) {
+        _auth_state = AuthState::Authenticated;
+        _auth_sysid = msg.sysid;
+        _auth_compid = msg.compid;
+        auth_note_activity();
+    }
+
+    set_auth_tx_bypass(true);
+
+    mavlink_msg_command_ack_send(
+        chan,
+        packet.command,
+        password_ok ? MAV_RESULT_ACCEPTED : MAV_RESULT_DENIED,
+        0,
+        0,
+        msg.sysid,
+        msg.compid
+    );
+
+    set_auth_tx_bypass(false);
+
+    return true;
+}
+#endif
+
 void GCS_MAVLINK::raw_packetReceived(uint8_t framing_status,
                                      const mavlink_status_t &status,
                                      const mavlink_message_t &msg)
 {
+#if AP_GCS_AUTH_ENABLED
+    auth_update_timeout();
+
+    if (authenticated()) {
+        // Once a port is authenticated, only the identity which
+        // performed the authentication owns this session.
+        if (framing_status != MAVLINK_FRAMING_OK ||
+            !auth_owner(msg)) {
+            return;
+        }
+
+        auth_note_activity();
+
+    } else {
+        // Do not process malformed packets in the authentication gate.
+        if (framing_status != MAVLINK_FRAMING_OK) {
+            return;
+        }
+
+        // Heartbeat is intentionally visible before authentication,
+        // but is handled locally and is NOT routed onwards.
+        if (msg.msgid == MAVLINK_MSG_ID_HEARTBEAT) {
+            packetReceived(status, msg);
+            handle_message(msg);
+            return;
+        }
+
+        // The only other accepted pre-auth packet is our PoC
+        // authentication COMMAND_LONG.
+        if (handle_auth_command(msg)) {
+            return;
+        }
+
+        // Everything else stays locked, before MAVLink routing.
+        return;
+    }
+#endif
     if (framing_status == MAVLINK_FRAMING_OK) {
         packetReceived(status, msg);
     }

@@ -19,6 +19,22 @@
 #define AP_MAVLINK_SIGNING_ENABLED HAL_GCS_ENABLED
 #endif  // AP_MAVLINK_SIGNING_ENABLED
 
+// Manufacturer GCS authentication proof-of-concept.
+// Disabled by default. This is NOT production authentication.
+#ifndef AP_GCS_AUTH_ENABLED
+#define AP_GCS_AUTH_ENABLED 0
+#endif
+
+#if AP_GCS_AUTH_ENABLED
+#ifndef AP_GCS_AUTH_TEST_PASSWORD
+#define AP_GCS_AUTH_TEST_PASSWORD 482731
+#endif
+
+#ifndef AP_GCS_AUTH_TIMEOUT_MS
+#define AP_GCS_AUTH_TIMEOUT_MS 5000U
+#endif
+#endif
+
 #ifndef HAL_HIGH_LATENCY2_ENABLED
 #define HAL_HIGH_LATENCY2_ENABLED 1
 #endif

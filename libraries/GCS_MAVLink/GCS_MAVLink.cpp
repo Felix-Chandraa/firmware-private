@@ -135,6 +135,15 @@ void comm_send_buffer(mavlink_channel_t chan, const uint8_t *buf, uint8_t len)
     if (!valid_channel(chan) || mavlink_comm_port[chan] == nullptr || chan_discard[chan]) {
         return;
     }
+
+#if AP_GCS_AUTH_ENABLED
+    // Final fail-closed TX gate. All MAVLink bytes for this channel
+    // must pass here, including direct mavlink_msg_*_send() paths.
+    GCS_MAVLINK *auth_link = gcs().chan(chan);
+    if (auth_link == nullptr || !auth_link->auth_tx_allowed()) {
+        return;
+    }
+#endif
 #if HAL_HIGH_LATENCY2_ENABLED
     // if it's a disabled high latency channel, don't send
     GCS_MAVLINK *link = gcs().chan(chan);
