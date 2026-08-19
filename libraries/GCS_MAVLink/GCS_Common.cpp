@@ -20,6 +20,7 @@
 #if HAL_GCS_ENABLED
 
 #include "GCS.h"
+#include <AP_CheckFirmware/monocypher.h>
 
 #include <AC_Fence/AC_Fence.h>
 #include <AP_Compass/AP_Compass.h>
@@ -1901,9 +1902,31 @@ static constexpr uint16_t AP_GCS_AUTH_COMMAND_ID = 42999;
 // COMMAND_LONG param1 action used to request a fresh challenge.
 static constexpr uint8_t AP_GCS_AUTH_ACTION_START = 1;
 
-// Private PoC operation carried in SECURE_COMMAND_REPLY.
-// Existing upstream SECURE_COMMAND_OP values are currently 0..7.
+// Private PoC authentication operation carried in SECURE_COMMAND/
+// SECURE_COMMAND_REPLY. Existing upstream SECURE_COMMAND_OP values
+// are currently 0..7.
 static constexpr uint32_t AP_GCS_AUTH_SECURE_OPERATION = 0x47534155U;
+
+// Explicit signed-message domain separator.
+static constexpr char AP_GCS_AUTH_DOMAIN[] = "AP-GCS-AUTH-v1";
+static constexpr uint8_t AP_GCS_AUTH_CONTEXT_VERSION = 1;
+static constexpr uint8_t AP_GCS_AUTH_SIGNATURE_LEN = 64;
+
+// E10-B TEST PUBLIC KEY ONLY.
+//
+// This key is public and is safe to embed in the PoC firmware.
+// The corresponding private key remains only on the manufacturer/GCS
+// machine and must never be compiled into firmware or committed to Git.
+//
+// Production public-key provisioning/storage will be designed separately.
+#if AP_GCS_AUTH_TEST_PUBLIC_KEY_ENABLED
+static constexpr uint8_t AP_GCS_AUTH_TEST_PUBLIC_KEY[32] {
+    0x5e, 0x02, 0x98, 0x51, 0x75, 0xac, 0x8f, 0x7d,
+    0xd8, 0x2b, 0x05, 0xd8, 0xee, 0x7e, 0x98, 0x83,
+    0x76, 0x26, 0xbd, 0xd7, 0x56, 0xa8, 0x5e, 0x12,
+    0x5a, 0x4b, 0x31, 0x65, 0x8b, 0xd9, 0x88, 0x89
+};
+#endif
 
 void GCS_MAVLINK::auth_relock()
 {
@@ -1912,7 +1935,11 @@ void GCS_MAVLINK::auth_relock()
     _auth_compid = 0;
     _auth_last_seen_ms = 0;
     memset(_auth_challenge, 0, sizeof(_auth_challenge));
-    _auth_challenge_sequence = 0;
+
+    // Deliberately do not reset _auth_challenge_sequence here.
+    // Keeping it monotonic across authentication sessions adds
+    // defense-in-depth against replay and makes session transitions
+    // unambiguous. Object construction still initializes it to zero.
     _auth_tx_bypass = false;
 }
 
@@ -2013,24 +2040,14 @@ bool GCS_MAVLINK::handle_auth_command(const mavlink_message_t &msg)
         return true;
     }
 
-    // Legacy simple-password PoC remains temporarily available during
-    // E10-A. E10-B will remove this path once signature verification works.
-    const bool password_ok =
-        is_equal(packet.param1, static_cast<float>(AP_GCS_AUTH_TEST_PASSWORD));
-
-    if (password_ok) {
-        _auth_state = AuthState::Authenticated;
-        _auth_sysid = msg.sysid;
-        _auth_compid = msg.compid;
-        auth_note_activity();
-    }
-
+    // No password authentication path exists anymore.
+    // Any authentication action other than AUTH_START is rejected.
     set_auth_tx_bypass(true);
 
     mavlink_msg_command_ack_send(
         chan,
         packet.command,
-        password_ok ? MAV_RESULT_ACCEPTED : MAV_RESULT_DENIED,
+        MAV_RESULT_DENIED,
         0,
         0,
         msg.sysid,
@@ -2041,6 +2058,160 @@ bool GCS_MAVLINK::handle_auth_command(const mavlink_message_t &msg)
 
     return true;
 }
+
+bool GCS_MAVLINK::handle_auth_secure_command(const mavlink_message_t &msg)
+{
+    if (msg.msgid != MAVLINK_MSG_ID_SECURE_COMMAND) {
+        return false;
+    }
+
+    // Authentication signatures are accepted only while a challenge
+    // is outstanding.
+    if (_auth_state != AuthState::ChallengeSent) {
+        return false;
+    }
+
+    // The MAVLink identity which requested the challenge owns it.
+    // Consume SECURE_COMMAND from another identity without allowing
+    // it into normal MAVLink routing.
+    if (!auth_owner(msg)) {
+        return true;
+    }
+
+    mavlink_secure_command_t packet {};
+    mavlink_msg_secure_command_decode(&msg, &packet);
+
+    // We own only the private authentication operation.
+    // Any other SECURE_COMMAND remains blocked by the outer pre-auth gate.
+    if (packet.operation != AP_GCS_AUTH_SECURE_OPERATION) {
+        return false;
+    }
+
+    mavlink_secure_command_reply_t reply {};
+    reply.sequence = packet.sequence;
+    reply.operation = packet.operation;
+    reply.result = MAV_RESULT_DENIED;
+
+    const bool packet_valid =
+        packet.target_system == mavlink_system.sysid &&
+        packet.target_component == mavlink_system.compid &&
+        packet.sequence == _auth_challenge_sequence &&
+        packet.data_length == 0 &&
+        packet.sig_length == AP_GCS_AUTH_SIGNATURE_LEN &&
+        uint16_t(packet.data_length) + uint16_t(packet.sig_length) <= sizeof(packet.data);
+
+    bool signature_ok = false;
+
+#if AP_GCS_AUTH_TEST_PUBLIC_KEY_ENABLED
+    if (packet_valid) {
+        /*
+          Exact signed byte layout:
+
+            bytes  0..13 : ASCII "AP-GCS-AUTH-v1"
+            byte      14 : context version = 1
+            bytes 15..18 : challenge sequence, uint32 little-endian
+            bytes 19..50 : 32-byte challenge nonce
+            byte      51 : GCS sysid
+            byte      52 : GCS compid
+            byte      53 : vehicle sysid
+            byte      54 : vehicle compid
+
+          Total: 55 bytes.
+
+          We deliberately serialize bytes ourselves instead of signing
+          a C/C++ struct, avoiding padding and host-endian ambiguity.
+        */
+        static constexpr uint8_t DOMAIN_LEN =
+            sizeof(AP_GCS_AUTH_DOMAIN) - 1;
+
+        static constexpr uint8_t CONTEXT_LEN =
+            DOMAIN_LEN +
+            1 +
+            4 +
+            AUTH_CHALLENGE_LEN +
+            4;
+
+        static_assert(CONTEXT_LEN == 55,
+                      "Unexpected GCS authentication context size");
+
+        uint8_t context[CONTEXT_LEN] {};
+        uint8_t offset = 0;
+
+        memcpy(
+            &context[offset],
+            AP_GCS_AUTH_DOMAIN,
+            DOMAIN_LEN
+        );
+        offset += DOMAIN_LEN;
+
+        context[offset++] = AP_GCS_AUTH_CONTEXT_VERSION;
+
+        const uint32_t sequence = _auth_challenge_sequence;
+
+        context[offset++] = uint8_t(sequence);
+        context[offset++] = uint8_t(sequence >> 8);
+        context[offset++] = uint8_t(sequence >> 16);
+        context[offset++] = uint8_t(sequence >> 24);
+
+        memcpy(
+            &context[offset],
+            _auth_challenge,
+            AUTH_CHALLENGE_LEN
+        );
+        offset += AUTH_CHALLENGE_LEN;
+
+        context[offset++] = _auth_sysid;
+        context[offset++] = _auth_compid;
+        context[offset++] = mavlink_system.sysid;
+        context[offset++] = mavlink_system.compid;
+
+        if (offset == CONTEXT_LEN) {
+            /*
+              ArduPilot SECURE_COMMAND convention stores the signature
+              immediately after packet.data_length bytes of data.
+
+              For authentication:
+                  data_length = 0
+                  sig_length  = 64
+
+              so packet.data[0..63] is the Monocypher signature.
+            */
+            signature_ok =
+                crypto_check(
+                    &packet.data[packet.data_length],
+                    AP_GCS_AUTH_TEST_PUBLIC_KEY,
+                    context,
+                    sizeof(context)
+                ) == 0;
+        }
+
+        // Signed context is temporary.
+        memset(context, 0, sizeof(context));
+    }
+#endif
+
+    if (packet_valid && signature_ok) {
+        _auth_state = AuthState::Authenticated;
+        auth_note_activity();
+
+        // Challenge is single-use.
+        memset(_auth_challenge, 0, sizeof(_auth_challenge));
+
+        reply.result = MAV_RESULT_ACCEPTED;
+
+    } else {
+        // Malformed/invalid signature consumes this challenge.
+        // A new AUTH_START is required.
+        auth_relock();
+    }
+
+    set_auth_tx_bypass(true);
+    mavlink_msg_secure_command_reply_send_struct(chan, &reply);
+    set_auth_tx_bypass(false);
+
+    return true;
+}
+
 #endif
 
 void GCS_MAVLINK::raw_packetReceived(uint8_t framing_status,
@@ -2074,9 +2245,15 @@ void GCS_MAVLINK::raw_packetReceived(uint8_t framing_status,
             return;
         }
 
-        // The only other accepted pre-auth packet is our PoC
-        // authentication COMMAND_LONG.
+        // AUTH_START is carried by our PoC COMMAND_LONG.
         if (handle_auth_command(msg)) {
+            return;
+        }
+
+        // During ChallengeSent, intercept only our private authentication
+        // SECURE_COMMAND before MAVLink routing. Other secure operations
+        // remain inaccessible while the link is locked.
+        if (handle_auth_secure_command(msg)) {
             return;
         }
 

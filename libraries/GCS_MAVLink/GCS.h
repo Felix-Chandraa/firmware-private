@@ -458,6 +458,7 @@ public:
     void auth_relock();
     void auth_update_timeout();
     bool handle_auth_command(const mavlink_message_t &msg);
+    bool handle_auth_secure_command(const mavlink_message_t &msg);
 #endif
 
     // lock a channel, preventing use by MAVLink
