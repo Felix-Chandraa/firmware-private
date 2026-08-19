@@ -430,6 +430,7 @@ public:
 #if AP_GCS_AUTH_ENABLED
     enum class AuthState : uint8_t {
         Locked,
+        ChallengeSent,
         Authenticated,
     };
 
@@ -1154,8 +1155,13 @@ private:
     uint8_t _auth_sysid = 0;
     uint8_t _auth_compid = 0;
 
-    // Activity timer for this authenticated session only.
+    // Session/challenge activity timer.
     uint32_t _auth_last_seen_ms = 0;
+
+    // Fresh challenge generated for the pending authentication.
+    static constexpr uint8_t AUTH_CHALLENGE_LEN = 32;
+    uint8_t _auth_challenge[AUTH_CHALLENGE_LEN] {};
+    uint32_t _auth_challenge_sequence = 0;
 
     // Temporary PoC bypass used only while transmitting the
     // pre-auth heartbeat or authentication ACK.

@@ -1898,24 +1898,41 @@ void GCS_MAVLINK::packetReceived(const mavlink_status_t &status,
 #if AP_GCS_AUTH_ENABLED
 static constexpr uint16_t AP_GCS_AUTH_COMMAND_ID = 42999;
 
+// COMMAND_LONG param1 action used to request a fresh challenge.
+static constexpr uint8_t AP_GCS_AUTH_ACTION_START = 1;
+
+// Private PoC operation carried in SECURE_COMMAND_REPLY.
+// Existing upstream SECURE_COMMAND_OP values are currently 0..7.
+static constexpr uint32_t AP_GCS_AUTH_SECURE_OPERATION = 0x47534155U;
+
 void GCS_MAVLINK::auth_relock()
 {
     _auth_state = AuthState::Locked;
     _auth_sysid = 0;
     _auth_compid = 0;
     _auth_last_seen_ms = 0;
+    memset(_auth_challenge, 0, sizeof(_auth_challenge));
+    _auth_challenge_sequence = 0;
     _auth_tx_bypass = false;
 }
 
 void GCS_MAVLINK::auth_update_timeout()
 {
-    if (!authenticated()) {
+    if (_auth_state == AuthState::Locked) {
         return;
     }
 
     const uint32_t now_ms = AP_HAL::millis();
 
-    if (now_ms - _auth_last_seen_ms > AP_GCS_AUTH_TIMEOUT_MS) {
+    if (_auth_state == AuthState::ChallengeSent) {
+        if (now_ms - _auth_last_seen_ms > AP_GCS_AUTH_CHALLENGE_TIMEOUT_MS) {
+            auth_relock();
+        }
+        return;
+    }
+
+    if (_auth_state == AuthState::Authenticated &&
+        now_ms - _auth_last_seen_ms > AP_GCS_AUTH_TIMEOUT_MS) {
         auth_relock();
     }
 }
@@ -1933,6 +1950,71 @@ bool GCS_MAVLINK::handle_auth_command(const mavlink_message_t &msg)
         return false;
     }
 
+    // E10-A challenge request.
+    if (is_equal(packet.param1, static_cast<float>(AP_GCS_AUTH_ACTION_START))) {
+
+        // Once a challenge exists, another MAVLink identity may not
+        // overwrite that pending session.
+        if (_auth_state == AuthState::ChallengeSent &&
+            !auth_owner(msg)) {
+            return true;
+        }
+
+        bool rng_ok = hal.util->get_true_random_vals(
+            _auth_challenge,
+            sizeof(_auth_challenge),
+            10000U
+        );
+
+#if AP_GCS_AUTH_TEST_RNG_FALLBACK
+        // SITL/testing only. Production remains fail-closed if the
+        // hardware true RNG cannot supply the challenge.
+        if (!rng_ok) {
+            rng_ok = hal.util->get_random_vals(
+                _auth_challenge,
+                sizeof(_auth_challenge)
+            );
+        }
+#endif
+
+        mavlink_secure_command_reply_t reply {};
+        reply.operation = AP_GCS_AUTH_SECURE_OPERATION;
+
+        if (!rng_ok) {
+            auth_relock();
+            reply.result = MAV_RESULT_FAILED;
+            reply.data_length = 0;
+
+            set_auth_tx_bypass(true);
+            mavlink_msg_secure_command_reply_send_struct(chan, &reply);
+            set_auth_tx_bypass(false);
+            return true;
+        }
+
+        _auth_state = AuthState::ChallengeSent;
+        _auth_sysid = msg.sysid;
+        _auth_compid = msg.compid;
+        _auth_last_seen_ms = AP_HAL::millis();
+
+        _auth_challenge_sequence++;
+        if (_auth_challenge_sequence == 0) {
+            _auth_challenge_sequence = 1;
+        }
+
+        reply.sequence = _auth_challenge_sequence;
+        reply.result = MAV_RESULT_ACCEPTED;
+        reply.data_length = sizeof(_auth_challenge);
+        memcpy(reply.data, _auth_challenge, sizeof(_auth_challenge));
+
+        set_auth_tx_bypass(true);
+        mavlink_msg_secure_command_reply_send_struct(chan, &reply);
+        set_auth_tx_bypass(false);
+
+        return true;
+    }
+
+    // Legacy simple-password PoC remains temporarily available during
+    // E10-A. E10-B will remove this path once signature verification works.
     const bool password_ok =
         is_equal(packet.param1, static_cast<float>(AP_GCS_AUTH_TEST_PASSWORD));
 
