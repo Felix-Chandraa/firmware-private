@@ -528,7 +528,10 @@ for marker in \
     'signed AUTH_RESPONSE sent' \
     'AUTHENTICATED:'
 do
-    if ! strings "$BINARY" | grep -Fq "$marker"; then
+    # Read the executable directly. Do not use `strings | grep -q` under
+    # `set -o pipefail`: grep exits as soon as it finds a match, which can
+    # SIGPIPE `strings` and falsely make the pipeline fail with status 141.
+    if ! grep -aFq "$marker" "$BINARY"; then
         die "Auth marker missing from linked QGroundControl binary: $marker"
     fi
 done
